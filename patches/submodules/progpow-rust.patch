@@ -946,7 +946,7 @@ index 0fbd12d..8667022 100644
      void progpow_gpu_configure(uint32_t devicesCount);
      void progpow_gpu_compute(void* miner, const void* header, uint64_t height, int epoch, uint64_t boundary, uint64_t startNonce);
 diff --git a/pp_full/lib/libprogpow/ProgPow.cpp b/pp_full/lib/libprogpow/ProgPow.cpp
-index 23066b8..d33ec9b 100644
+index 23066b8..79dbe98 100644
 --- a/pp_full/lib/libprogpow/ProgPow.cpp
 +++ b/pp_full/lib/libprogpow/ProgPow.cpp
 @@ -1,6 +1,7 @@
@@ -966,7 +966,17 @@ index 23066b8..d33ec9b 100644
  {
      std::stringstream ret;
  
-@@ -71,8 +72,34 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
+@@ -60,6 +61,9 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
+         ret << "#define mul_hi(a, b) __umulhi(a, b)\n";
+         ret << "#define clz(a) __clz(a)\n";
+         ret << "#define popcount(a) __popc(a)\n";
++        ret << "#define PP_MUL(a, b) ((a) * (b))\n";
++        ret << "#define PP_MUL33(x) ((x) * 33)\n";
++        ret << "#define PP_MIN(a, b) min(a, b)\n";
+         ret << "\n";
+     }
+     else
+@@ -71,8 +75,64 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
          ret << "\n";
          ret << "typedef unsigned int       uint32_t;\n";
          ret << "typedef unsigned long      uint64_t;\n";
@@ -979,6 +989,10 @@ index 23066b8..d33ec9b 100644
 +        //   1 = rotate with plain shifts instead of rotate()
 +        //   2 = mul_hi through a 64-bit multiply
 +        //   4 = clz/popcount through portable bit loops
++        //   8 = min() as a compare
++        //  16 = 32-bit multiplies through a 64-bit multiply
++        //  32 = clz/popcount through fast portable bit tricks (no loops, no multiply)
++        //  64 = x * 33 as (x << 5) + x
 +        const char* pv = std::getenv("INIAKU_PP_VARIANT");
 +        const int variant = pv ? std::atoi(pv) : 0;
 +        if (variant & 1)
@@ -1000,10 +1014,36 @@ index 23066b8..d33ec9b 100644
 +            ret << "#define clz(a) pp_clz(a)\n";
 +            ret << "#define popcount(a) pp_popcount(a)\n";
 +        }
++        else if (variant & 32)
++        {
++            ret << "uint32_t pp_clz(uint32_t x) { if (x == 0u) return 32u; uint32_t n = 0u;"
++                   " if (!(x & 0xFFFF0000u)) { n += 16u; x <<= 16; } if (!(x & 0xFF000000u)) { n += 8u; x <<= 8; }"
++                   " if (!(x & 0xF0000000u)) { n += 4u; x <<= 4; } if (!(x & 0xC0000000u)) { n += 2u; x <<= 2; }"
++                   " if (!(x & 0x80000000u)) n += 1u; return n; }\n";
++            ret << "uint32_t pp_popcount(uint32_t v) { v = v - ((v >> 1) & 0x55555555u);"
++                   " v = (v & 0x33333333u) + ((v >> 2) & 0x33333333u); v = (v + (v >> 4)) & 0x0F0F0F0Fu;"
++                   " v = v + (v >> 8); v = v + (v >> 16); return v & 0x3Fu; }\n";
++            ret << "#define clz(a) pp_clz(a)\n";
++            ret << "#define popcount(a) pp_popcount(a)\n";
++        }
++        if (variant & 16)
++            ret << "#define PP_MUL(a, b) ((uint32_t)((ulong)(uint32_t)(a) * (ulong)(uint32_t)(b)))\n";
++        else
++            ret << "#define PP_MUL(a, b) ((a) * (b))\n";
++        if (variant & 64)
++            ret << "#define PP_MUL33(x) ((uint32_t)(((uint32_t)(x) << 5) + (uint32_t)(x)))\n";
++        else if (variant & 16)
++            ret << "#define PP_MUL33(x) PP_MUL((x), 33u)\n";
++        else
++            ret << "#define PP_MUL33(x) ((x) * 33)\n";
++        if (variant & 8)
++            ret << "#define PP_MIN(a, b) ((a) < (b) ? (a) : (b))\n";
++        else
++            ret << "#define PP_MIN(a, b) min(a, b)\n";
          ret << "\n";
  	}
  
-@@ -99,10 +126,21 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
+@@ -99,10 +159,21 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
  	{
          ret << "typedef struct __attribute__ ((aligned (PROGPOW_DAG_LOADS * 4))) {uint32_t s[PROGPOW_DAG_LOADS];} dag_t;\n";
          ret << "\n";
@@ -1026,7 +1066,7 @@ index 23066b8..d33ec9b 100644
          ret << "        __local const uint32_t *c_dag,\n";
          ret << "        __local uint64_t *share,\n";
          ret << "        const bool hack_false)\n";
-@@ -132,10 +170,17 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
+@@ -132,10 +203,17 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
  		ret << "    share[group_id] = mix[0];\n";
  		ret << "barrier(CLK_LOCAL_MEM_FENCE);\n";
  		ret << "offset = share[group_id];\n";
@@ -1045,6 +1085,29 @@ index 23066b8..d33ec9b 100644
      ret << "// hack to prevent compiler from reordering LD and usage\n";
      if (kern == KERNEL_CUDA)
          ret << "if (hack_false) __threadfence_block();\n";
+@@ -201,8 +279,8 @@ std::string ProgPow::merge(std::string a, std::string b, uint32_t r)
+ {
+ 	switch (r % 4)
+ 	{
+-	case 0: return a + " = (" + a + " * 33) + " + b + ";\n";
+-	case 1: return a + " = (" + a + " ^ " + b + ") * 33;\n";
++	case 0: return a + " = PP_MUL33(" + a + ") + " + b + ";\n";
++	case 1: return a + " = PP_MUL33(" + a + " ^ " + b + ");\n";
+ 	case 2: return a + " = ROTL32(" + a + ", " + std::to_string(((r >> 16) % 31) + 1) + ") ^ " + b + ";\n";
+ 	case 3: return a + " = ROTR32(" + a + ", " + std::to_string(((r >> 16) % 31) + 1) + ") ^ " + b + ";\n";
+ 	}
+@@ -215,9 +293,9 @@ std::string ProgPow::math(std::string d, std::string a, std::string b, uint32_t
+ 	switch (r % 11)
+ 	{
+ 	case 0: return d + " = " + a + " + " + b + ";\n";
+-	case 1: return d + " = " + a + " * " + b + ";\n";
++	case 1: return d + " = PP_MUL(" + a + ", " + b + ");\n";
+ 	case 2: return d + " = mul_hi(" + a + ", " + b + ");\n";
+-	case 3: return d + " = min(" + a + ", " + b + ");\n";
++	case 3: return d + " = PP_MIN(" + a + ", " + b + ");\n";
+ 	case 4: return d + " = ROTL32(" + a + ", " + b + ");\n";
+ 	case 5: return d + " = ROTR32(" + a + ", " + b + ");\n";
+ 	case 6: return d + " = " + a + " & " + b + ";\n";
 diff --git a/pp_full/lib/libprogpow/ProgPow.h b/pp_full/lib/libprogpow/ProgPow.h
 index afb5553..2d9c2bd 100644
 --- a/pp_full/lib/libprogpow/ProgPow.h

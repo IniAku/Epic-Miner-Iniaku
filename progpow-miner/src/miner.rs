@@ -27,7 +27,7 @@ const WORK_PER_CALL: u64 = GLOBAL_WORK_SIZE * LOCAL_WORK_SIZE;
 const PROGPOW_PERIOD: u64 = 50;
 /// GPU solutions failing the CPU check (with none passing) before the kernel is rebuilt safer
 const BAD_SOLUTIONS_BEFORE_SAFE_MODE: u32 = 3;
-const MAX_SAFE_MODE: i32 = 2;
+const MAX_SAFE_MODE: i32 = 3;
 
 /// Watches GPU solutions per ProgPoW period. Some drivers build a broken kernel for some
 /// periods: the GPU hashes at full speed but every solution fails the CPU check, so the

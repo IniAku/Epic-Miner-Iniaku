@@ -90,7 +90,7 @@ index 6b8ce2c..22c65cf 100644
  configureProject()
  
 diff --git a/pp_full/lib/libethash-cl/CLMiner.cpp b/pp_full/lib/libethash-cl/CLMiner.cpp
-index cc46da4..fd9dbf4 100644
+index cc46da4..157e014 100644
 --- a/pp_full/lib/libethash-cl/CLMiner.cpp
 +++ b/pp_full/lib/libethash-cl/CLMiner.cpp
 @@ -8,10 +8,12 @@
@@ -426,7 +426,7 @@ index cc46da4..fd9dbf4 100644
  			sprintf(options, "%s", "");
  		}
 +		int safeMode = (block_number / PROGPOW_PERIOD == m_safePeriod) ? m_safeMode : 0;
-+		if (safeMode >= 2)
++		if (safeMode >= 3)
 +		{
 +			size_t used = strlen(options);
 +			snprintf(options + used, sizeof(options) - used, "%s-cl-opt-disable", used ? " " : "");
@@ -443,7 +443,7 @@ index cc46da4..fd9dbf4 100644
  
  		// create context
  		m_context = cl::Context(vector<cl::Device>(&device, &device + 1));
-@@ -501,13 +699,43 @@ bool CLMiner::init(int epoch, uint64_t block_number)
+@@ -501,13 +699,49 @@ bool CLMiner::init(int epoch, uint64_t block_number)
  
  		uint64_t dagBytes = ethash_get_datasize(light->light->block_number);
  		uint32_t dagElms = (unsigned)(dagBytes / (PROGPOW_LANES * PROGPOW_DAG_LOADS * 4));
@@ -482,13 +482,19 @@ index cc46da4..fd9dbf4 100644
  		// into a byte array by bin2h.cmake. There is no need to load the file by hand in runtime
  		// See libethash-cl/CMakeLists.txt: add_custom_command()
 -		std::string code = ProgPow::getKern(block_number, ProgPow::KERNEL_CL);
-+		if (safeMode == 1)
-+			std::cerr << "ProgPoW: GPU " << index << " safe mode 1 for period " << block_number / PROGPOW_PERIOD << std::endl;
-+		std::string code = ProgPow::getKern(block_number, ProgPow::KERNEL_CL, safeMode >= 1);
++		// Safe modes for drivers that miscompile some periods (AMD Polaris), each tried when the
++		// one before still fails the self-test (RX 580 results on six bad periods):
++		//   1: rotate with shifts + mul_hi through 64 bits, full speed, fixes most
++		//   2: also portable clz/popcount, ~2/3 speed, fixed all
++		//   3: also an extra barrier and -cl-opt-disable, last resort, very slow
++		if (safeMode == 1 || safeMode == 2)
++			std::cerr << "ProgPoW: GPU " << index << " safe mode " << safeMode << " for period " << block_number / PROGPOW_PERIOD << std::endl;
++		const int safeVariant = safeMode == 1 ? 3 : safeMode >= 2 ? 35 : 0;
++		std::string code = ProgPow::getKern(block_number, ProgPow::KERNEL_CL, safeMode >= 3, safeVariant);
  		code += string(CLMiner_kernel, sizeof(CLMiner_kernel));
  
  		addDefinition(code, "GROUP_SIZE", m_workgroupSize);
-@@ -517,6 +745,8 @@ bool CLMiner::init(int epoch, uint64_t block_number)
+@@ -517,6 +751,8 @@ bool CLMiner::init(int epoch, uint64_t block_number)
  		addDefinition(code, "MAX_OUTPUTS", c_maxSearchResults);
  		addDefinition(code, "PLATFORM", platformId);
  		addDefinition(code, "COMPUTE", computeCapability);
@@ -497,7 +503,7 @@ index cc46da4..fd9dbf4 100644
  
          /*ofstream out;
          out.open("kernel.cl");
-@@ -555,7 +785,11 @@ bool CLMiner::init(int epoch, uint64_t block_number)
+@@ -555,7 +791,11 @@ bool CLMiner::init(int epoch, uint64_t block_number)
  			//cllog << "Creating light cache buffer, size" << light->data().size();
  			m_light = cl::Buffer(m_context, CL_MEM_READ_ONLY, light->data().size());
  			//cllog << "Creating DAG buffer, size" << dagBytes;
@@ -510,7 +516,7 @@ index cc46da4..fd9dbf4 100644
  			//cllog << "Loading kernels";
  			m_searchKernel = cl::Kernel(program, "ethash_search");
  			m_dagKernel = cl::Kernel(program, "ethash_calculate_dag_item");
-@@ -572,8 +806,10 @@ bool CLMiner::init(int epoch, uint64_t block_number)
+@@ -572,8 +812,10 @@ bool CLMiner::init(int epoch, uint64_t block_number)
  		m_header = cl::Buffer(m_context, CL_MEM_READ_ONLY, 32);
  
  		m_searchKernel.setArg(1, m_header);
@@ -523,7 +529,7 @@ index cc46da4..fd9dbf4 100644
  
  		// create mining buffers
  		//ETHCL_LOG("Creating mining buffer");
-@@ -585,15 +821,23 @@ bool CLMiner::init(int epoch, uint64_t block_number)
+@@ -585,15 +827,23 @@ bool CLMiner::init(int epoch, uint64_t block_number)
  		if (restWork > 0) fullRuns++;
  
  		m_dagKernel.setArg(1, m_light);
@@ -946,7 +952,7 @@ index 0fbd12d..8667022 100644
      void progpow_gpu_configure(uint32_t devicesCount);
      void progpow_gpu_compute(void* miner, const void* header, uint64_t height, int epoch, uint64_t boundary, uint64_t startNonce);
 diff --git a/pp_full/lib/libprogpow/ProgPow.cpp b/pp_full/lib/libprogpow/ProgPow.cpp
-index 23066b8..79dbe98 100644
+index 23066b8..d072cd7 100644
 --- a/pp_full/lib/libprogpow/ProgPow.cpp
 +++ b/pp_full/lib/libprogpow/ProgPow.cpp
 @@ -1,6 +1,7 @@
@@ -962,7 +968,7 @@ index 23066b8..79dbe98 100644
  }
  
 -std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
-+std::string ProgPow::getKern(uint64_t block_number, kernel_t kern, bool extraBarrier)
++std::string ProgPow::getKern(uint64_t block_number, kernel_t kern, bool extraBarrier, int safeVariant)
  {
      std::stringstream ret;
  
@@ -976,7 +982,7 @@ index 23066b8..79dbe98 100644
          ret << "\n";
      }
      else
-@@ -71,8 +75,64 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
+@@ -71,8 +75,65 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
          ret << "\n";
          ret << "typedef unsigned int       uint32_t;\n";
          ret << "typedef unsigned long      uint64_t;\n";
@@ -993,8 +999,9 @@ index 23066b8..79dbe98 100644
 +        //  16 = 32-bit multiplies through a 64-bit multiply
 +        //  32 = clz/popcount through fast portable bit tricks (no loops, no multiply)
 +        //  64 = x * 33 as (x << 5) + x
++        // Safe modes add a variant (CLMiner: 1 -> 3, 2 -> 35).
 +        const char* pv = std::getenv("INIAKU_PP_VARIANT");
-+        const int variant = pv ? std::atoi(pv) : 0;
++        const int variant = (pv ? std::atoi(pv) : 0) | safeVariant;
 +        if (variant & 1)
 +        {
 +            ret << "#define ROTL32(x, n) (((x) << ((uint32_t)(n) & 31u)) | ((x) >> ((32u - ((uint32_t)(n) & 31u)) & 31u)))\n";
@@ -1043,7 +1050,7 @@ index 23066b8..79dbe98 100644
          ret << "\n";
  	}
  
-@@ -99,10 +159,21 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
+@@ -99,10 +160,21 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
  	{
          ret << "typedef struct __attribute__ ((aligned (PROGPOW_DAG_LOADS * 4))) {uint32_t s[PROGPOW_DAG_LOADS];} dag_t;\n";
          ret << "\n";
@@ -1066,7 +1073,7 @@ index 23066b8..79dbe98 100644
          ret << "        __local const uint32_t *c_dag,\n";
          ret << "        __local uint64_t *share,\n";
          ret << "        const bool hack_false)\n";
-@@ -132,10 +203,17 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
+@@ -132,10 +204,17 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
  		ret << "    share[group_id] = mix[0];\n";
  		ret << "barrier(CLK_LOCAL_MEM_FENCE);\n";
  		ret << "offset = share[group_id];\n";
@@ -1085,7 +1092,7 @@ index 23066b8..79dbe98 100644
      ret << "// hack to prevent compiler from reordering LD and usage\n";
      if (kern == KERNEL_CUDA)
          ret << "if (hack_false) __threadfence_block();\n";
-@@ -201,8 +279,8 @@ std::string ProgPow::merge(std::string a, std::string b, uint32_t r)
+@@ -201,8 +280,8 @@ std::string ProgPow::merge(std::string a, std::string b, uint32_t r)
  {
  	switch (r % 4)
  	{
@@ -1096,7 +1103,7 @@ index 23066b8..79dbe98 100644
  	case 2: return a + " = ROTL32(" + a + ", " + std::to_string(((r >> 16) % 31) + 1) + ") ^ " + b + ";\n";
  	case 3: return a + " = ROTR32(" + a + ", " + std::to_string(((r >> 16) % 31) + 1) + ") ^ " + b + ";\n";
  	}
-@@ -215,9 +293,9 @@ std::string ProgPow::math(std::string d, std::string a, std::string b, uint32_t
+@@ -215,9 +294,9 @@ std::string ProgPow::math(std::string d, std::string a, std::string b, uint32_t
  	switch (r % 11)
  	{
  	case 0: return d + " = " + a + " + " + b + ";\n";
@@ -1109,7 +1116,7 @@ index 23066b8..79dbe98 100644
  	case 5: return d + " = ROTR32(" + a + ", " + b + ");\n";
  	case 6: return d + " = " + a + " & " + b + ";\n";
 diff --git a/pp_full/lib/libprogpow/ProgPow.h b/pp_full/lib/libprogpow/ProgPow.h
-index afb5553..2d9c2bd 100644
+index afb5553..7ee831a 100644
 --- a/pp_full/lib/libprogpow/ProgPow.h
 +++ b/pp_full/lib/libprogpow/ProgPow.h
 @@ -29,7 +29,7 @@ public:
@@ -1117,7 +1124,7 @@ index afb5553..2d9c2bd 100644
      } kernel_t;
  
 -    static std::string getKern(uint64_t seed, kernel_t kern);
-+    static std::string getKern(uint64_t seed, kernel_t kern, bool extraBarrier = false);
++    static std::string getKern(uint64_t seed, kernel_t kern, bool extraBarrier = false, int variant = 0);
  
  private:
      static std::string math(std::string d, std::string a, std::string b, uint32_t r);

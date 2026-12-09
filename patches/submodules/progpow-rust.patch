@@ -946,7 +946,7 @@ index 0fbd12d..8667022 100644
      void progpow_gpu_configure(uint32_t devicesCount);
      void progpow_gpu_compute(void* miner, const void* header, uint64_t height, int epoch, uint64_t boundary, uint64_t startNonce);
 diff --git a/pp_full/lib/libprogpow/ProgPow.cpp b/pp_full/lib/libprogpow/ProgPow.cpp
-index 23066b8..9c85d4e 100644
+index 23066b8..d33ec9b 100644
 --- a/pp_full/lib/libprogpow/ProgPow.cpp
 +++ b/pp_full/lib/libprogpow/ProgPow.cpp
 @@ -1,6 +1,7 @@
@@ -966,7 +966,7 @@ index 23066b8..9c85d4e 100644
  {
      std::stringstream ret;
  
-@@ -71,8 +72,11 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
+@@ -71,8 +72,34 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
          ret << "\n";
          ret << "typedef unsigned int       uint32_t;\n";
          ret << "typedef unsigned long      uint64_t;\n";
@@ -975,12 +975,35 @@ index 23066b8..9c85d4e 100644
 +        // iniaku: rotate counts masked to 0..31. The random math feeds full 32-bit register
 +        // values as counts (and 32-n wraps); OpenCL defines rotate() modulo 32, but some AMD
 +        // compilers get large/wrapped counts wrong for some periods. Same result everywhere else.
-+        ret << "#define ROTL32(x, n) rotate((x), (uint32_t)((n) & 31u))\n";
-+        ret << "#define ROTR32(x, n) rotate((x), (uint32_t)((32u - ((n) & 31u)) & 31u))\n";
++        // INIAKU_PP_VARIANT (testing AMD Polaris bad periods, bit mask):
++        //   1 = rotate with plain shifts instead of rotate()
++        //   2 = mul_hi through a 64-bit multiply
++        //   4 = clz/popcount through portable bit loops
++        const char* pv = std::getenv("INIAKU_PP_VARIANT");
++        const int variant = pv ? std::atoi(pv) : 0;
++        if (variant & 1)
++        {
++            ret << "#define ROTL32(x, n) (((x) << ((uint32_t)(n) & 31u)) | ((x) >> ((32u - ((uint32_t)(n) & 31u)) & 31u)))\n";
++            ret << "#define ROTR32(x, n) (((x) >> ((uint32_t)(n) & 31u)) | ((x) << ((32u - ((uint32_t)(n) & 31u)) & 31u)))\n";
++        }
++        else
++        {
++            ret << "#define ROTL32(x, n) rotate((x), (uint32_t)((n) & 31u))\n";
++            ret << "#define ROTR32(x, n) rotate((x), (uint32_t)((32u - ((n) & 31u)) & 31u))\n";
++        }
++        if (variant & 2)
++            ret << "#define mul_hi(a, b) ((uint32_t)(((ulong)(uint32_t)(a) * (ulong)(uint32_t)(b)) >> 32))\n";
++        if (variant & 4)
++        {
++            ret << "uint32_t pp_clz(uint32_t v) { uint32_t n = 0; for (int i = 31; i >= 0 && !((v >> i) & 1u); i--) n++; return n; }\n";
++            ret << "uint32_t pp_popcount(uint32_t v) { uint32_t n = 0; for (int i = 0; i < 32; i++) n += (v >> i) & 1u; return n; }\n";
++            ret << "#define clz(a) pp_clz(a)\n";
++            ret << "#define popcount(a) pp_popcount(a)\n";
++        }
          ret << "\n";
  	}
  
-@@ -99,10 +103,21 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
+@@ -99,10 +126,21 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
  	{
          ret << "typedef struct __attribute__ ((aligned (PROGPOW_DAG_LOADS * 4))) {uint32_t s[PROGPOW_DAG_LOADS];} dag_t;\n";
          ret << "\n";
@@ -1003,7 +1026,7 @@ index 23066b8..9c85d4e 100644
          ret << "        __local const uint32_t *c_dag,\n";
          ret << "        __local uint64_t *share,\n";
          ret << "        const bool hack_false)\n";
-@@ -132,10 +147,17 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
+@@ -132,10 +170,17 @@ std::string ProgPow::getKern(uint64_t block_number, kernel_t kern)
  		ret << "    share[group_id] = mix[0];\n";
  		ret << "barrier(CLK_LOCAL_MEM_FENCE);\n";
  		ret << "offset = share[group_id];\n";

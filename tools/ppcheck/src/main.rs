@@ -75,6 +75,8 @@ fn main() {
 		let mut calls = 0u64;
 		let start = Instant::now();
 		let mut first = true;
+		let mut mining_start = Instant::now();
+		let mut mining_calls = 0u64;
 		while start.elapsed() < Duration::from_secs(seconds) {
 			let t = Instant::now();
 			gpu.compute_with_startnonce(header, height, epoch, target, next());
@@ -89,6 +91,9 @@ fn main() {
 					let _ = gpu.get_solutions();
 					println!("  safe mode {} rebuild {:.1}s", safe, t.elapsed().as_secs_f64());
 				}
+				mining_start = Instant::now();
+			} else {
+				mining_calls += 1;
 			}
 			if !gpu.ready() {
 				println!("height {}: GPU not ready", height);
@@ -117,10 +122,14 @@ fn main() {
 		}
 		let pct = if found > 0 { ok as f64 * 100.0 / found as f64 } else { 0.0 };
 		println!(
-			"RESULT height {} period {} calls {} gpu_solutions {} cpu_ok {} ({:.1}%) bad_value {} bad_mix {}",
+			"RESULT height {} period {} variant {} clopts {:?} safe {} calls {} calls/s {:.2} gpu_solutions {} cpu_ok {} ({:.1}%) bad_value {} bad_mix {}",
 			height,
 			height / 50,
+			std::env::var("INIAKU_PP_VARIANT").unwrap_or_default(),
+			std::env::var("INIAKU_PP_CLOPTS").unwrap_or_default(),
+			safe,
 			calls,
+			mining_calls as f64 / mining_start.elapsed().as_secs_f64().max(0.001),
 			found,
 			ok,
 			pct,

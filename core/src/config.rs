@@ -74,7 +74,7 @@ pub struct MinerConfig {
 	#[serde(default)]
 	pub stratum_server_addr: String,
 
-	/// Region pool epic.iniaku.my.id: "auto" (ping terkecil), "id", "us" atau "au".
+	/// Region pool epic.iniaku.my.id: "auto" (ping terkecil dari id/us/eu), "id", "us", "eu" atau "au" (au hanya kalau dipilih).
 	#[serde(default)]
 	pub region: Option<String>,
 

@@ -26,6 +26,10 @@ pub const POOLS: [(&str, &str); 4] = [
 	("au", "au.epic.iniaku.my.id"),
 	("eu", "eu.epic.iniaku.my.id"),
 ];
+
+/// Region yang hanya dipakai kalau dipilih langsung (`region = "au"`): tidak ikut "auto" dan
+/// tidak jadi cadangan region lain. AU dijalankan seorang operator untuk jaringannya sendiri.
+pub const MANUAL_ONLY: [&str; 1] = ["au"];
 pub const POOL_PORT: u16 = 3334;
 pub const REGIONS: &str = "auto, id, us, au, eu";
 
@@ -49,9 +53,11 @@ pub fn probe(host: &str) -> Option<Duration> {
 
 /// Urutan server: region pilihan (atau yang ping-nya terkecil kalau "auto") di depan,
 /// sisanya urut ping sebagai cadangan failover. Server yang tidak terjangkau di belakang.
+/// Region `MANUAL_ONLY` hanya masuk kalau itu region pilihan.
 pub fn ordered_servers(region: &str) -> Vec<String> {
 	let mut measured: Vec<(&str, &str, Option<Duration>)> = POOLS
 		.iter()
+		.filter(|(r, _)| *r == region || !MANUAL_ONLY.contains(r))
 		.map(|(r, h)| (*r, *h, probe(h)))
 		.collect();
 	for (r, h, p) in &measured {
@@ -68,4 +74,22 @@ pub fn ordered_servers(region: &str) -> Vec<String> {
 		}
 	}
 	measured.iter().map(|(_, h, _)| addr(h)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn manual_only_regions_stay_out_of_auto() {
+		for region in &["auto", "id", "us", "eu"] {
+			let list = ordered_servers(region);
+			assert!(list.iter().all(|s| !s.starts_with("au.")), "{}: {:?}", region, list);
+			assert_eq!(list.len(), 3, "{}: {:?}", region, list);
+		}
+		let au = ordered_servers("au");
+		assert_eq!(au.len(), 4);
+		assert!(au[0].starts_with("au."), "{:?}", au);
+		assert!(is_valid_region("au"));
+	}
 }

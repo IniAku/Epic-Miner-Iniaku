@@ -20,7 +20,8 @@ log_file_append = true
 algorithm = "Cuckoo"
 run_tui = false
 
-# Pool region: "auto" (lowest ping, with automatic failover), "id", "us" or "au".
+# Pool region: "auto" (lowest ping of id/us/eu, with automatic failover), "id", "us", "eu",
+# or "au" (only when chosen here; never picked by auto).
 # Can also be set on the command line: --region us
 region = "auto"
 
